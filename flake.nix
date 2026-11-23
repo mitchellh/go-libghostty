@@ -26,7 +26,7 @@
             pkgs.go
             pkgs.pinact
             pkgs.pkg-config
-            zig.packages.${system}."0.17.0"
+            zig.packages.${system}."0.17.1"
           ];
 
           shellHook =

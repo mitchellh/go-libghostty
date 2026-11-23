@@ -121,8 +121,9 @@ const (
 	// is currently pressed (value: bool).
 	MouseEncoderOptAnyButtonPressed MouseEncoderOption = C.GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED
 
-	// MouseEncoderOptTrackLastCell enables motion deduplication by
-	// last cell (value: bool).
+	// MouseEncoderOptTrackLastCell sets whether motion events that
+	// stay in the same cell are skipped (value: bool). See
+	// [MouseEncoder.SetTrackLastCell].
 	MouseEncoderOptTrackLastCell MouseEncoderOption = C.GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL
 )
 
@@ -147,19 +148,29 @@ func (enc *MouseEncoder) Close() {
 	enc.ptr = nil
 }
 
-// SetTrackingMode sets the mouse tracking mode on the encoder.
+// SetTrackingMode sets which mouse events the encoder reports. If
+// the mode is different from the current one, the encoder also
+// forgets the cell remembered by [MouseEncoder.SetTrackLastCell].
 func (enc *MouseEncoder) SetTrackingMode(mode MouseTrackingMode) error {
 	v := C.GhosttyMouseTrackingMode(mode)
 	return resultError(C.ghostty_mouse_encoder_set(enc.ptr, C.GHOSTTY_MOUSE_ENCODER_OPT_EVENT, unsafe.Pointer(&v)))
 }
 
-// SetFormat sets the mouse output format on the encoder.
+// SetFormat sets the format the encoder writes mouse events in. If
+// the format is different from the current one, the encoder also
+// forgets the cell remembered by [MouseEncoder.SetTrackLastCell].
 func (enc *MouseEncoder) SetFormat(format MouseFormat) error {
 	v := C.GhosttyMouseFormat(format)
 	return resultError(C.ghostty_mouse_encoder_set(enc.ptr, C.GHOSTTY_MOUSE_ENCODER_OPT_FORMAT, unsafe.Pointer(&v)))
 }
 
-// SetSize sets the renderer size context on the encoder.
+// SetSize sets the screen and cell size the encoder uses to turn
+// pixel positions into cells.
+//
+// If the size is different from the current one, the encoder also
+// forgets the cell remembered by [MouseEncoder.SetTrackLastCell].
+// Setting the same size again has no effect, so it is fine to call
+// SetSize before every event.
 func (enc *MouseEncoder) SetSize(s MouseEncoderSize) error {
 	cs := C.init_mouse_encoder_size()
 	cs.screen_width = C.uint32_t(s.ScreenWidth)
@@ -180,26 +191,54 @@ func (enc *MouseEncoder) SetAnyButtonPressed(pressed bool) error {
 	return resultError(C.ghostty_mouse_encoder_set(enc.ptr, C.GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, unsafe.Pointer(&v)))
 }
 
-// SetTrackLastCell enables or disables motion deduplication by
-// last cell.
+// SetTrackLastCell sets whether the encoder skips motion events that
+// stay in the same cell. It is off by default, but most hosts should
+// turn it on.
+//
+// When it is on, the encoder remembers the cell of the last event it
+// reported. A motion event in that same cell produces no output, so
+// the program only hears about motion when the pointer moves to a new
+// cell. This matches xterm and Ghostty, and it is what most programs
+// expect. Some programs treat any motion during a click as a drag, so
+// without this a click with a slightly unsteady pointer may not count
+// as a click.
+//
+// The encoder forgets the remembered cell, and reports the next motion
+// event wherever it is, when any of these happen:
+//
+//   - The tracking mode, format or size changes.
+//   - SetTrackLastCell(false) is called.
+//   - [MouseEncoder.Reset] is called.
+//
+// Setting the tracking mode, format or size to the value it already
+// has is not a change. This means a host can call
+// [MouseEncoder.SetFromTerminal] and [MouseEncoder.SetSize] before
+// every event without losing the remembered cell.
+//
+// This setting has no effect with [MouseFormatSGRPixels]. That format
+// reports positions in pixels, so it reports every motion event.
 func (enc *MouseEncoder) SetTrackLastCell(track bool) error {
 	v := C.bool(track)
 	return resultError(C.ghostty_mouse_encoder_set(enc.ptr, C.GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL, unsafe.Pointer(&v)))
 }
 
-// SetFromTerminal reads the terminal's current mouse tracking mode
-// and output format and applies them to the encoder. It does not
-// modify size or any-button state. It does clear the last tracked cell,
-// so motion deduplication starts over and calling this before every
-// event defeats [MouseEncoder.SetTrackLastCell]. The caller must
-// serialize access to both the encoder and the terminal during this
-// call.
+// SetFromTerminal copies the terminal's current mouse tracking mode
+// and format into the encoder. It does not change the size or whether
+// a button is pressed.
+//
+// If the mode or format is different from the encoder's, the encoder
+// also forgets the cell remembered by [MouseEncoder.SetTrackLastCell].
+// If both are the same, nothing changes, so it is fine to call
+// SetFromTerminal before every event.
+//
+// The encoder and the terminal must not be used by another goroutine
+// during this call.
 func (enc *MouseEncoder) SetFromTerminal(t *Terminal) error {
 	return resultError(C.ghostty_mouse_encoder_set_from_terminal(enc.ptr, t.ptr))
 }
 
-// Reset clears internal encoder state such as motion deduplication
-// (last tracked cell).
+// Reset clears the encoder's internal state, such as the cell
+// remembered by [MouseEncoder.SetTrackLastCell].
 func (enc *MouseEncoder) Reset() error {
 	return resultError(C.ghostty_mouse_encoder_reset(enc.ptr))
 }

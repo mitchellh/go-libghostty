@@ -117,6 +117,12 @@ func mouse(term *ghostty.Terminal) {
 	}
 	defer enc.Close()
 
+	// Report motion only when the pointer moves to a new cell, as xterm
+	// does. Most hosts should turn this on. Calling SetFromTerminal or
+	// SetSize before each event, as this example does, keeps it working,
+	// because the encoder only starts over when a setting changes.
+	enc.SetTrackLastCell(true)
+
 	// The encoder converts pixel positions to cells, so it needs to know
 	// the screen and cell geometry. This is host state, not terminal
 	// state, so it is not covered by SetFromTerminal.
