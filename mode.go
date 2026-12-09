@@ -163,6 +163,16 @@ var (
 
 	// ModeKittyPasteEvents enables Kitty clipboard protocol paste events.
 	ModeKittyPasteEvents = Mode(C.GHOSTTY_MODE_KITTY_PASTE_EVENTS)
+
+	// ModeWin32Input is win32-input-mode (mode 9001). A Windows console
+	// host turns it on to ask for keyboard input as Windows key records
+	// instead of as plain bytes.
+	//
+	// The terminal only records whether this mode is on. It does not
+	// change how keys are encoded, and [KeyEncoder.SetFromTerminal]
+	// ignores it. To send key records, check this mode with
+	// [Terminal.Mode] and set [KeyEncoderOptWin32Input] yourself.
+	ModeWin32Input = Mode(C.GHOSTTY_MODE_WIN32_INPUT)
 )
 
 // ModeReportState represents DECRPM report state values (Ps2 parameter).

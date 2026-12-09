@@ -113,6 +113,42 @@ const (
 	// KeyEncoderOptBackarrowKeyMode sets backarrow key mode (value: bool).
 	// When false (default), backspace emits 0x7f; when true, 0x08.
 	KeyEncoderOptBackarrowKeyMode KeyEncoderOption = C.GHOSTTY_KEY_ENCODER_OPT_BACKARROW_KEY_MODE
+
+	// KeyEncoderOptWin32Input encodes each key event as a Windows key
+	// record (value: bool, default: false). A Windows console host reads
+	// this format after it turns on [ModeWin32Input]. Each record is an
+	// escape sequence of this form:
+	//
+	//	CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _
+	//
+	// The [win32-input-mode specification] describes each field.
+	//
+	// [KeyEncoder.SetFromTerminal] resets this option to false, even when
+	// the terminal has [ModeWin32Input] on, so set it again after each
+	// call. The terminal can't make this choice on its own. A Windows
+	// console keeps mode 9001 on for as long as it runs, but a program in
+	// that console can still ask for plain bytes instead, by enabling
+	// ENABLE_VIRTUAL_TERMINAL_INPUT.
+	//
+	// Kitty keyboard flags take precedence over this option. While any
+	// Kitty flag is set, this option has no effect.
+	//
+	// Key releases produce records too, not only presses and repeats,
+	// because the console host expects one for every release. Pass
+	// release events to [KeyEncoder.Encode] and send what it returns.
+	//
+	// Some input is not sent as a record:
+	//
+	//   - Text that no single key typed, such as text from an input
+	//     method, is written as plain UTF-8. So is text typed by a key
+	//     that has no Windows key code.
+	//   - A key event marked as composing produces no output.
+	//
+	// A character that takes two UTF-16 code units, such as most emoji,
+	// is sent as two press records, one for each unit, as Windows does.
+	//
+	// [win32-input-mode specification]: https://github.com/microsoft/terminal/blob/main/doc/specs/%234999%20-%20Improved%20keyboard%20handling%20in%20Conpty.md
+	KeyEncoderOptWin32Input KeyEncoderOption = C.GHOSTTY_KEY_ENCODER_OPT_WIN32_INPUT
 )
 
 // NewKeyEncoder creates a new key encoder with default options.
@@ -164,16 +200,22 @@ func (enc *KeyEncoder) SetOptionAsAlt(val OptionAsAlt) error {
 }
 
 // SetFromTerminal reads the terminal's current modes and flags and
-// applies them to the encoder's options. This sets cursor key
-// application mode, keypad mode, alt escape prefix, backarrow key mode,
-// ignore keypad with numlock, modifyOtherKeys state, and Kitty keyboard
-// protocol flags from the terminal state, replacing any values set
-// earlier.
+// applies them to the encoder's options, replacing any values set
+// earlier. It sets cursor key application mode, keypad mode, alt escape
+// prefix, backarrow key mode, ignore keypad with numlock,
+// modifyOtherKeys state, and the Kitty keyboard protocol flags.
 //
-// Note that the macOS option-as-alt option cannot be determined from
-// terminal state and is reset to OptionAsAltFalse by this call. Use
-// SetOptionAsAlt afterward if needed. The caller must serialize
-// access to both the encoder and the terminal during this call.
+// Two options can't be read from the terminal, so SetFromTerminal resets
+// them to their defaults. Set them again afterward if you need them:
+//
+//   - The macOS option-as-alt setting is reset to [OptionAsAltFalse].
+//     Use [KeyEncoder.SetOptionAsAlt] to change it.
+//   - [KeyEncoderOptWin32Input] is reset to false, even when the
+//     terminal has [ModeWin32Input] on. Use [KeyEncoder.SetBool] to
+//     change it.
+//
+// The caller must serialize access to both the encoder and the terminal
+// during this call.
 func (enc *KeyEncoder) SetFromTerminal(t *Terminal) error {
 	return resultError(C.ghostty_key_encoder_set_from_terminal(enc.ptr, t.ptr))
 }
