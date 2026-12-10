@@ -173,6 +173,12 @@ const (
 	// A character that takes two UTF-16 code units, such as most emoji,
 	// is sent as two press records, one for each unit, as Windows does.
 	//
+	// A record's virtual key code, scan code and character depend on the
+	// keyboard layout. The encoder derives them from the key event, which
+	// gives the wrong values for some keys on some layouts. A program that
+	// reads keys from Windows messages can pass the real values with
+	// [KeyEvent.SetWin32].
+	//
 	// [win32-input-mode specification]: https://github.com/microsoft/terminal/blob/main/doc/specs/%234999%20-%20Improved%20keyboard%20handling%20in%20Conpty.md
 	KeyEncoderOptWin32Input KeyEncoderOption = C.GHOSTTY_KEY_ENCODER_OPT_WIN32_INPUT
 )

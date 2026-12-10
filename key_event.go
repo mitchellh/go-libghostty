@@ -438,3 +438,142 @@ func (e *KeyEvent) SetUnshiftedCodepoint(cp rune) error {
 func (e *KeyEvent) UnshiftedCodepoint() rune {
 	return rune(C.ghostty_key_event_get_unshifted_codepoint(e.ptr))
 }
+
+// KeyEventWin32 holds the values that Windows reports for a key. Set it
+// on a key event with [KeyEvent.SetWin32].
+//
+// Only the Windows key record encoding ([KeyEncoderOptWin32Input]) uses
+// these values. A key record contains a virtual key code, a scan code and
+// a character, and all three depend on the keyboard layout. A [KeyEvent]
+// does not describe the layout, so the encoder normally derives these
+// values. The derived values are right for most keys, but not for every
+// key on layouts such as German, Spanish, Nordic and Japanese. A program
+// that reads keys from Windows messages already has the real values and
+// can pass them here.
+//
+// Every field is optional. A field left at its zero value is derived by
+// the encoder, so the zero KeyEventWin32 has the same effect as never
+// setting one.
+//
+// The values come from the key's message (WM_KEYDOWN, WM_KEYUP,
+// WM_SYSKEYDOWN or WM_SYSKEYUP) and from the WM_CHAR or WM_SYSCHAR
+// messages that TranslateMessage posts after it. For a key press:
+//
+//	w := libghostty.KeyEventWin32{
+//		VirtualKey: uint8(keyMsg.WParam),
+//		ScanCode:   uint8(keyMsg.LParam >> 16),
+//		Extended:   keyMsg.LParam&(1<<24) != 0,
+//		HasChar:    true,
+//	}
+//	if len(charMsgs) > 0 {
+//		w.Char = uint16(charMsgs[0].WParam)
+//	}
+//	if err := ev.SetWin32(w); err != nil {
+//		return err
+//	}
+//
+// C: GhosttyKeyEventWin32. The C struct stores each code in 16 bits but
+// accepts only values up to 0xFF, so this type uses uint8 for the codes.
+type KeyEventWin32 struct {
+	// VirtualKey is the virtual key code, from the wParam of the key's
+	// message. Zero means the encoder derives it.
+	//
+	// Pass the code exactly as Windows reports it. Windows has already
+	// applied Num Lock and Ctrl to it. For example, the keypad 8 key with
+	// Num Lock off is VK_UP (0x26), and Ctrl+Pause is VK_CANCEL (0x03).
+	//
+	// Setting a code also affects keys the encoder couldn't otherwise
+	// encode. A key event whose key is [KeyUnidentified] gets a key
+	// record with this code. If the code is VK_PROCESSKEY (0xE5), which
+	// Windows uses for a key that an input method handled, the event's
+	// text is sent as plain text instead of a key record.
+	VirtualKey uint8
+
+	// ScanCode is the scan code, from bits 16 to 23 of the key's lParam.
+	// Zero means the encoder derives it.
+	//
+	// Some Windows functions, such as MapVirtualKey with
+	// MAPVK_VK_TO_VSC_EX, return the scan code of an extended key with a
+	// 0xE0 prefix, such as 0xE01D for right Ctrl. Pass only the low byte
+	// (0x1D) and set Extended.
+	ScanCode uint8
+
+	// Extended reports whether the key is an extended key, from bit 24 of
+	// the key's lParam. Extended keys include right Ctrl, right Alt, the
+	// arrow keys and the keypad's Enter key.
+	//
+	// Extended is used only when ScanCode is set. When the encoder
+	// derives the scan code, it also derives this flag.
+	Extended bool
+
+	// HasChar reports whether Char is set. If HasChar is false, the
+	// encoder derives the character from the key event's text, key and
+	// modifiers, and from VirtualKey if it is set.
+	//
+	// Char needs this separate flag because zero is a meaningful value
+	// for it. Some keys type nothing, such as Ctrl with certain keys on
+	// some layouts. A program that reads the character messages knows the
+	// answer either way, so it should set HasChar for every key, and leave
+	// Char at zero when no character message arrived.
+	HasChar bool
+
+	// Char is the character the key typed, as one UTF-16 code unit. It is
+	// the wParam of the first WM_CHAR or WM_SYSCHAR message after the
+	// key's message. Zero means the key typed nothing. Char is used only
+	// when HasChar is true. Windows calls this field UnicodeChar.
+	//
+	// Some characters, including most emoji, need two UTF-16 code units,
+	// and Windows posts one message for each. For these, set Char to
+	// either unit and pass the whole character to [KeyEvent.SetUTF8]. The
+	// encoder then sends one key record for each unit, as Windows does.
+	//
+	// Windows repeats a key's character when the key is released. Set the
+	// same Char on the release as on the press. If a release has no
+	// character, the encoder derives one.
+	Char uint16
+}
+
+// SetWin32 sets the values that Windows reported for the key. See
+// [KeyEventWin32] for what each value means and where it comes from.
+// Only the Windows key record encoding ([KeyEncoderOptWin32Input]) uses
+// them, so they are safe to set for every key.
+//
+// Like every other field of a key event, the values remain until they
+// are set again. A program that reuses one event for many keys should
+// call SetWin32 for every key, passing the zero value when it has no
+// Windows data for that key:
+//
+//	ev.SetWin32(libghostty.KeyEventWin32{})
+//
+// Otherwise, values from one key are used for the next.
+//
+// SetWin32 returns an error if the event has been closed. It does not
+// allocate.
+func (e *KeyEvent) SetWin32(w KeyEventWin32) error {
+	// The struct is passed by value and contains no pointers, so cgo has
+	// nothing to move to the heap. Its codes are uint8, so they never
+	// exceed the 0xFF that libghostty accepts.
+	return resultError(C.ghostty_key_event_set_win32(e.ptr, C.GhosttyKeyEventWin32{
+		virtual_key:      C.uint16_t(w.VirtualKey),
+		scan_code:        C.uint16_t(w.ScanCode),
+		extended:         C.bool(w.Extended),
+		has_unicode_char: C.bool(w.HasChar),
+		unicode_char:     C.uint16_t(w.Char),
+	}))
+}
+
+// Win32 returns the values last set with [KeyEvent.SetWin32]. It returns
+// the zero value if no values were set. It does not allocate.
+func (e *KeyEvent) Win32() KeyEventWin32 {
+	w := C.ghostty_key_event_get_win32(e.ptr)
+
+	// libghostty stores only what SetWin32 passed, so each code fits in a
+	// uint8.
+	return KeyEventWin32{
+		VirtualKey: uint8(w.virtual_key),
+		ScanCode:   uint8(w.scan_code),
+		Extended:   bool(w.extended),
+		HasChar:    bool(w.has_unicode_char),
+		Char:       uint16(w.unicode_char),
+	}
+}

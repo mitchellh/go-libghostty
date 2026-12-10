@@ -15,7 +15,17 @@ var (
 	keyBenchSinkFlags KittyKeyFlags
 	keyBenchSinkU16   uint16
 	keyBenchSinkBytes []byte
+	keyBenchSinkWin32 KeyEventWin32
 )
+
+// keyBenchWin32A is the Windows data for the A key on a US keyboard. An
+// application on Windows sets data like this for every key.
+var keyBenchWin32A = KeyEventWin32{
+	VirtualKey: 0x41,
+	ScanCode:   0x1E,
+	HasChar:    true,
+	Char:       'a',
+}
 
 // newKeyBenchmarkTerminal creates a small terminal with no scrollback.
 func newKeyBenchmarkTerminal(b *testing.B) *Terminal {
@@ -232,6 +242,29 @@ func BenchmarkKeyEventSet(b *testing.B) {
 			}
 		}
 	})
+
+	b.Run("Win32", func(b *testing.B) {
+		ev := newKeyBenchmarkEvent(b)
+		b.ReportAllocs()
+		for b.Loop() {
+			if err := ev.SetWin32(keyBenchWin32A); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
+// BenchmarkKeyEventWin32 measures the Win32 getter, which returns a
+// struct by value and must not allocate.
+func BenchmarkKeyEventWin32(b *testing.B) {
+	ev := newKeyBenchmarkEvent(b)
+	if err := ev.SetWin32(keyBenchWin32A); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		keyBenchSinkWin32 = ev.Win32()
+	}
 }
 
 // BenchmarkKeyEncoderEncode measures Encode in each encoding: legacy,
@@ -242,11 +275,13 @@ func BenchmarkKeyEncoderEncode(b *testing.B) {
 		name  string
 		setup func(*KeyEncoder) error
 		mods  Mods
+		win32 KeyEventWin32
 	}{
-		{"Legacy", func(*KeyEncoder) error { return nil }, 0},
-		{"LegacyCtrl", func(*KeyEncoder) error { return nil }, ModCtrl},
-		{"Kitty", func(enc *KeyEncoder) error { return enc.SetKittyFlags(KittyKeyAll) }, ModCtrl},
-		{"Win32", func(enc *KeyEncoder) error { return enc.SetBool(KeyEncoderOptWin32Input, true) }, 0},
+		{"Legacy", func(*KeyEncoder) error { return nil }, 0, KeyEventWin32{}},
+		{"LegacyCtrl", func(*KeyEncoder) error { return nil }, ModCtrl, KeyEventWin32{}},
+		{"Kitty", func(enc *KeyEncoder) error { return enc.SetKittyFlags(KittyKeyAll) }, ModCtrl, KeyEventWin32{}},
+		{"Win32", func(enc *KeyEncoder) error { return enc.SetBool(KeyEncoderOptWin32Input, true) }, 0, KeyEventWin32{}},
+		{"Win32KeyData", func(enc *KeyEncoder) error { return enc.SetBool(KeyEncoderOptWin32Input, true) }, 0, keyBenchWin32A},
 	}
 	for _, tc := range cases {
 		b.Run(tc.name, func(b *testing.B) {
@@ -270,6 +305,9 @@ func BenchmarkKeyEncoderEncode(b *testing.B) {
 			if err := ev.SetUnshiftedCodepoint('a'); err != nil {
 				b.Fatal(err)
 			}
+			if err := ev.SetWin32(tc.win32); err != nil {
+				b.Fatal(err)
+			}
 			b.ReportAllocs()
 			for b.Loop() {
 				out, err := enc.Encode(ev)
@@ -287,7 +325,10 @@ func BenchmarkKeyEncoderEncode(b *testing.B) {
 
 // BenchmarkTypedKey measures everything an application does for one
 // key: it reads the terminal state it needs, configures the encoder from
-// the terminal, fills in the key event, and encodes it.
+// the terminal, fills in the key event, and encodes it. It also sets
+// Windows key data, as an application on Windows does for every key. Only
+// the Windows key record encoding uses the data, but setting it costs the
+// same in every encoding.
 func BenchmarkTypedKey(b *testing.B) {
 	term := newKeyBenchmarkTerminal(b)
 	enc := newKeyBenchmarkEncoder(b)
@@ -336,6 +377,9 @@ func BenchmarkTypedKey(b *testing.B) {
 			b.Fatal(err)
 		}
 		if err := ev.SetUnshiftedCodepoint('a'); err != nil {
+			b.Fatal(err)
+		}
+		if err := ev.SetWin32(keyBenchWin32A); err != nil {
 			b.Fatal(err)
 		}
 		out, err := enc.Encode(ev)

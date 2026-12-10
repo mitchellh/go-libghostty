@@ -102,6 +102,9 @@ func TestKeyEncoderNoAllocs(t *testing.T) {
 		if err := ev.SetUnshiftedCodepoint('a'); err != nil {
 			t.Fatal(err)
 		}
+		if err := ev.SetWin32(KeyEventWin32{VirtualKey: 0x41, ScanCode: 0x1E, HasChar: true, Char: 'a'}); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	if allocs := testing.AllocsPerRun(100, setters); allocs != 0 {
@@ -232,5 +235,46 @@ func TestNoCallbackWithLog(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+// TestKeyEventWin32NoAllocs checks that SetWin32 and Win32 do not
+// allocate. Both pass the C struct by value, so no Go pointer reaches C
+// and they need no cgo directives. If this test fails, the struct or the
+// C functions have probably started to take a pointer.
+func TestKeyEventWin32NoAllocs(t *testing.T) {
+	ev, err := NewKeyEvent()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ev.Close()
+
+	w := KeyEventWin32{VirtualKey: 0xBF, ScanCode: 0x2B, Extended: true, HasChar: true, Char: 0x1C}
+	cases := []struct {
+		name string
+		fn   func()
+	}{
+		{"SetWin32", func() {
+			if err := ev.SetWin32(w); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"SetWin32Zero", func() {
+			if err := ev.SetWin32(KeyEventWin32{}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"Win32", func() {
+			if got := ev.Win32(); got.ScanCode == 0xFF {
+				t.Fatal("unexpected scan code")
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if allocs := testing.AllocsPerRun(100, tc.fn); allocs != 0 {
+				t.Fatalf("expected zero allocations, got %v", allocs)
+			}
+		})
 	}
 }

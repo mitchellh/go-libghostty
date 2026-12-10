@@ -379,7 +379,7 @@ func TestKeyEncoderSetBoolWrongType(t *testing.T) {
 
 // win32KeyCase describes a key event and the output expected for it
 // with KeyEncoderOptWin32Input on. A case is a press unless release or
-// repeat is set.
+// repeat is set. A zero win32 has the same effect as not setting it.
 type win32KeyCase struct {
 	name         string
 	release      bool
@@ -389,6 +389,7 @@ type win32KeyCase struct {
 	consumedMods Mods
 	utf8         string
 	unshifted    rune
+	win32        KeyEventWin32
 	want         string
 }
 
@@ -414,6 +415,9 @@ func encodeWin32Case(t *testing.T, enc *KeyEncoder, c win32KeyCase) string {
 	ev.SetConsumedMods(c.consumedMods)
 	ev.SetUTF8(c.utf8)
 	ev.SetUnshiftedCodepoint(c.unshifted)
+	if err := ev.SetWin32(c.win32); err != nil {
+		t.Fatal(err)
+	}
 
 	out, err := enc.Encode(ev)
 	if err != nil {
@@ -619,5 +623,344 @@ func TestKeyEncoderWin32InputKittyPrecedence(t *testing.T) {
 	want := "\x1b[13;28;10;1;8;1_"
 	if got := encodeWin32Case(t, on, cases[0]); got != want {
 		t.Fatalf("expected %q with Kitty flags cleared, got %q", want, got)
+	}
+}
+
+// TestKeyEventWin32 checks that SetWin32 stores each field and that Win32
+// reads it back, and that the zero value clears what was set.
+func TestKeyEventWin32(t *testing.T) {
+	ev, err := NewKeyEvent()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ev.Close()
+
+	// A new event has no Windows data.
+	if got := ev.Win32(); got != (KeyEventWin32{}) {
+		t.Fatalf("new event: expected zero value, got %+v", got)
+	}
+
+	cases := []struct {
+		name string
+		w    KeyEventWin32
+	}{
+		{"virtual key", KeyEventWin32{VirtualKey: 0xBF}},
+		{"scan code", KeyEventWin32{ScanCode: 0x2B}},
+		{"extended", KeyEventWin32{Extended: true}},
+		{"has char zero", KeyEventWin32{HasChar: true}},
+		{"char without flag", KeyEventWin32{Char: 'x'}},
+		{"char", KeyEventWin32{HasChar: true, Char: 0x1C}},
+		{"max codes", KeyEventWin32{VirtualKey: 0xFF, ScanCode: 0xFF, HasChar: true, Char: 0xFFFF}},
+		{"all", KeyEventWin32{VirtualKey: 0x11, ScanCode: 0x1D, Extended: true, HasChar: true, Char: 0xD83D}},
+		{"zero", KeyEventWin32{}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if err := ev.SetWin32(c.w); err != nil {
+				t.Fatal(err)
+			}
+			if got := ev.Win32(); got != c.w {
+				t.Fatalf("expected %+v, got %+v", c.w, got)
+			}
+		})
+	}
+
+	// Each set replaces every field, so setting the zero value after
+	// values were set clears all of them.
+	full := KeyEventWin32{VirtualKey: 0xBA, ScanCode: 0x1A, Extended: true, HasChar: true, Char: 'ü'}
+	if err := ev.SetWin32(full); err != nil {
+		t.Fatal(err)
+	}
+	if err := ev.SetWin32(KeyEventWin32{ScanCode: 0x10}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := ev.Win32(), (KeyEventWin32{ScanCode: 0x10}); got != want {
+		t.Fatalf("after a partial set: expected %+v, got %+v", want, got)
+	}
+	if err := ev.SetWin32(full); err != nil {
+		t.Fatal(err)
+	}
+	if err := ev.SetWin32(KeyEventWin32{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ev.Win32(); got != (KeyEventWin32{}) {
+		t.Fatalf("after clearing: expected zero value, got %+v", got)
+	}
+}
+
+// TestKeyEventWin32Closed checks that SetWin32 returns an error for a
+// closed event, and that Win32 returns the zero value. A closed event is
+// the only way to make SetWin32 fail from Go, because the uint8 codes can
+// never exceed the range that libghostty accepts.
+func TestKeyEventWin32Closed(t *testing.T) {
+	ev, err := NewKeyEvent()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev.Close()
+
+	if err := ev.SetWin32(KeyEventWin32{VirtualKey: 0x41}); !errors.Is(err, ErrInvalidValue) {
+		t.Fatalf("expected invalid value, got %v", err)
+	}
+	if got := ev.Win32(); got != (KeyEventWin32{}) {
+		t.Fatalf("expected zero value, got %+v", got)
+	}
+}
+
+// TestKeyEncoderWin32KeyData checks that a key with Windows data is
+// encoded with the given virtual key code, scan code and character, and
+// that the same key without the data gets the derived record.
+//
+// The records with data come from ghostty's test "win32: Windows key
+// data" in src/input/key_encode.zig, which read them from Windows 11's
+// layout tables. The derived records come from that test's comments and
+// from its test "win32: punctuation on other layouts".
+func TestKeyEncoderWin32KeyData(t *testing.T) {
+	cases := []struct {
+		win32KeyCase
+
+		// derived is the record for the same key without win32.
+		derived string
+	}{
+		// German "ü", where US has "[". Its code is VK_OEM_1, but the
+		// encoder derives VK_OEM_4.
+		{win32KeyCase{
+			name: "german ü", key: KeyBracketLeft, utf8: "ü", unshifted: 'ü',
+			win32: KeyEventWin32{VirtualKey: 0xBA, ScanCode: 0x1A, HasChar: true, Char: 'ü'},
+			want:  "\x1b[186;26;252;1;0;1_",
+		}, "\x1b[219;26;252;1;0;1_"},
+		{win32KeyCase{
+			name: "german ctrl+ü", key: KeyBracketLeft, mods: ModCtrl, unshifted: 'ü',
+			win32: KeyEventWin32{VirtualKey: 0xBA, ScanCode: 0x1A, HasChar: true, Char: 0x1B},
+			want:  "\x1b[186;26;27;1;8;1_",
+		}, "\x1b[219;26;27;1;8;1_"},
+		// German Ctrl with "#", where US has "\".
+		{win32KeyCase{
+			name: "german ctrl+#", key: KeyBackslash, mods: ModCtrl, unshifted: '#',
+			win32: KeyEventWin32{VirtualKey: 0xBF, ScanCode: 0x2B, HasChar: true, Char: 0x1C},
+			want:  "\x1b[191;43;28;1;8;1_",
+		}, "\x1b[220;43;28;1;8;1_"},
+		// German Ctrl with "<" types nothing. Char is zero, and HasChar
+		// says that zero is the real value.
+		{win32KeyCase{
+			name: "german ctrl+<", key: KeyIntlBackslash, mods: ModCtrl, unshifted: '<',
+			win32: KeyEventWin32{VirtualKey: 0xE2, ScanCode: 0x56, HasChar: true},
+			want:  "\x1b[226;86;0;1;8;1_",
+		}, "\x1b[226;86;28;1;8;1_"},
+		// Spanish Ctrl+Shift with "'", where US has "-". Its code is
+		// VK_OEM_4, not VK_OEM_MINUS.
+		{win32KeyCase{
+			name: "spanish ctrl+shift+'", key: KeyMinus, mods: ModCtrl | ModShift, unshifted: '\'',
+			win32: KeyEventWin32{VirtualKey: 0xDB, ScanCode: 0x0C, HasChar: true},
+			want:  "\x1b[219;12;0;1;24;1_",
+		}, "\x1b[189;12;0;1;24;1_"},
+		// Swedish Ctrl with "-" types 0x1F, the reverse of US.
+		{win32KeyCase{
+			name: "swedish ctrl+-", key: KeySlash, mods: ModCtrl, unshifted: '-',
+			win32: KeyEventWin32{VirtualKey: 0xBD, ScanCode: 0x35, HasChar: true, Char: 0x1F},
+			want:  "\x1b[189;53;31;1;8;1_",
+		}, "\x1b[189;53;0;1;8;1_"},
+		// The same key with only the character set.
+		{win32KeyCase{
+			name: "swedish ctrl+- char only", key: KeySlash, mods: ModCtrl, unshifted: '-',
+			win32: KeyEventWin32{HasChar: true, Char: 0x1F},
+			want:  "\x1b[189;53;31;1;8;1_",
+		}, "\x1b[189;53;0;1;8;1_"},
+		// Japanese Ctrl with "@", where US has "[", types nothing.
+		{win32KeyCase{
+			name: "japanese ctrl+@", key: KeyBracketLeft, mods: ModCtrl, unshifted: '@',
+			win32: KeyEventWin32{VirtualKey: 0xC0, ScanCode: 0x1A, HasChar: true},
+			want:  "\x1b[192;26;0;1;8;1_",
+		}, "\x1b[219;26;27;1;8;1_"},
+
+		// German Y is where US has Z. A program that names keys by
+		// virtual key code reports it as KeyY, whose US scan code is
+		// 0x15. The real scan code makes the record right.
+		{win32KeyCase{
+			name: "german y", key: KeyY, utf8: "y", unshifted: 'y',
+			win32: KeyEventWin32{ScanCode: 0x2C},
+			want:  "\x1b[89;44;121;1;0;1_",
+		}, "\x1b[89;21;121;1;0;1_"},
+		// German Ctrl+Z, where US has Y, with no unshifted codepoint and
+		// only the virtual key code set. The encoder also uses the code
+		// to derive the Ctrl character.
+		{win32KeyCase{
+			name: "german ctrl+z vk only", key: KeyY, mods: ModCtrl,
+			win32: KeyEventWin32{VirtualKey: 0x5A},
+			want:  "\x1b[90;21;26;1;8;1_",
+		}, "\x1b[89;21;25;1;8;1_"},
+
+		// Extended sets the record's extended key flag (256).
+		{win32KeyCase{
+			name: "right ctrl", key: KeyControlRight, mods: ModCtrl | ModCtrlSide,
+			win32: KeyEventWin32{VirtualKey: 0x11, ScanCode: 0x1D, Extended: true, HasChar: true},
+			want:  "\x1b[17;29;0;1;260;1_",
+		}, "\x1b[17;29;0;1;260;1_"},
+		// Extended is ignored without a scan code.
+		{win32KeyCase{
+			name: "extended alone", key: KeyA, utf8: "a", unshifted: 'a',
+			win32: KeyEventWin32{Extended: true},
+			want:  "\x1b[65;30;97;1;0;1_",
+		}, "\x1b[65;30;97;1;0;1_"},
+		// Ctrl+Pause, which Windows reports as VK_CANCEL, extended.
+		{win32KeyCase{
+			name: "ctrl+break", key: KeyPause, mods: ModCtrl,
+			win32: KeyEventWin32{VirtualKey: 0x03, ScanCode: 0x46, Extended: true, HasChar: true, Char: 0x03},
+			want:  "\x1b[3;70;3;1;264;1_",
+		}, "\x1b[3;70;3;1;264;1_"},
+
+		// A release with no character gets a derived one.
+		{win32KeyCase{
+			name: "german ü release", release: true, key: KeyBracketLeft, unshifted: 'ü',
+			win32: KeyEventWin32{VirtualKey: 0xBA, ScanCode: 0x1A},
+			want:  "\x1b[186;26;252;0;0;1_",
+		}, "\x1b[219;26;252;0;0;1_"},
+		// An unidentified key gets a record when it has a virtual key
+		// code. Without one, its text is sent as plain text.
+		{win32KeyCase{
+			name: "unidentified key", utf8: "a",
+			win32: KeyEventWin32{VirtualKey: 0x41, ScanCode: 0x1E, HasChar: true, Char: 'a'},
+			want:  "\x1b[65;30;97;1;0;1_",
+		}, "a"},
+		// VK_PROCESSKEY means an input method handled the key, so its
+		// text is sent as plain text. Without the code, the encoder sends
+		// a record for the A key with the text as its character.
+		{win32KeyCase{
+			name: "input method key", key: KeyA, utf8: "あ", unshifted: 'a',
+			win32: KeyEventWin32{VirtualKey: 0xE5, ScanCode: 0x1E},
+			want:  "あ",
+		}, "\x1b[65;30;12354;1;0;1_"},
+		// A character that needs two UTF-16 units is sent as two records.
+		{win32KeyCase{
+			name: "astral", key: KeyA, utf8: "😀", unshifted: 'a',
+			win32: KeyEventWin32{VirtualKey: 0x41, ScanCode: 0x1E, HasChar: true, Char: 0xD83D},
+			want:  "\x1b[65;30;55357;1;0;1_\x1b[65;30;56832;1;0;1_",
+		}, "\x1b[65;30;55357;1;0;1_\x1b[65;30;56832;1;0;1_"},
+	}
+
+	enc, err := NewKeyEncoder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer enc.Close()
+	if err := enc.SetOptionAsAlt(OptionAsAltTrue); err != nil {
+		t.Fatal(err)
+	}
+	if err := enc.SetBool(KeyEncoderOptWin32Input, true); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := encodeWin32Case(t, enc, c.win32KeyCase); got != c.want {
+				t.Errorf("with key data: expected %q, got %q", c.want, got)
+			}
+			without := c.win32KeyCase
+			without.win32 = KeyEventWin32{}
+			if got := encodeWin32Case(t, enc, without); got != c.derived {
+				t.Errorf("without key data: expected %q, got %q", c.derived, got)
+			}
+		})
+	}
+}
+
+// TestKeyEncoderWin32KeyDataIgnored checks that only the Windows key
+// record encoding uses the key data. The other encodings give the same
+// output with or without it.
+func TestKeyEncoderWin32KeyDataIgnored(t *testing.T) {
+	enc, err := NewKeyEncoder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer enc.Close()
+
+	// German Ctrl with "#", with data that would change a key record.
+	c := win32KeyCase{
+		key: KeyBackslash, mods: ModCtrl, unshifted: '#',
+		win32: KeyEventWin32{VirtualKey: 0xBF, ScanCode: 0x2B, HasChar: true, Char: 0x1C},
+	}
+	without := c
+	without.win32 = KeyEventWin32{}
+
+	for _, flags := range []KittyKeyFlags{KittyKeyDisabled, KittyKeyAll} {
+		if err := enc.SetKittyFlags(flags); err != nil {
+			t.Fatal(err)
+		}
+		want := encodeWin32Case(t, enc, without)
+		if got := encodeWin32Case(t, enc, c); got != want {
+			t.Errorf("kitty flags %d: expected %q, got %q", flags, want, got)
+		}
+	}
+}
+
+// TestKeyEncoderWin32KeyDataReuse checks one event reused for several
+// keys, as an application would use it. Windows data set for one key
+// remains on the event until it is set again, so a key with no data must
+// clear it with the zero value.
+func TestKeyEncoderWin32KeyDataReuse(t *testing.T) {
+	enc, err := NewKeyEncoder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer enc.Close()
+	if err := enc.SetBool(KeyEncoderOptWin32Input, true); err != nil {
+		t.Fatal(err)
+	}
+
+	ev, err := NewKeyEvent()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ev.Close()
+
+	// typeKey fills in the event for one key and encodes it.
+	typeKey := func(key Key, mods Mods, utf8 string, unshifted rune, w KeyEventWin32) string {
+		t.Helper()
+		for _, err := range []error{
+			ev.SetAction(KeyActionPress),
+			ev.SetKey(key),
+			ev.SetMods(mods),
+			ev.SetUTF8(utf8),
+			ev.SetUnshiftedCodepoint(unshifted),
+			ev.SetWin32(w),
+		} {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, err := enc.Encode(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+
+	// German Ctrl with "#", with its Windows data.
+	hash := KeyEventWin32{VirtualKey: 0xBF, ScanCode: 0x2B, HasChar: true, Char: 0x1C}
+	if got, want := typeKey(KeyBackslash, ModCtrl, "", '#', hash), "\x1b[191;43;28;1;8;1_"; got != want {
+		t.Fatalf("first key: expected %q, got %q", want, got)
+	}
+
+	// The next key has no Windows data, so the data is cleared. The
+	// record is the derived one for "a", with none of the first key's
+	// values.
+	if got, want := typeKey(KeyA, 0, "a", 'a', KeyEventWin32{}), "\x1b[65;30;97;1;0;1_"; got != want {
+		t.Fatalf("second key: expected %q, got %q", want, got)
+	}
+	if got := ev.Win32(); got != (KeyEventWin32{}) {
+		t.Fatalf("expected the data cleared, got %+v", got)
+	}
+
+	// Without the clear, the first key's values would have been used for
+	// the second key.
+	if err := ev.SetWin32(hash); err != nil {
+		t.Fatal(err)
+	}
+	out, err := enc.Encode(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(out), "\x1b[191;43;28;1;0;1_"; got != want {
+		t.Fatalf("stale data: expected %q, got %q", want, got)
 	}
 }
