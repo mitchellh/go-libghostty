@@ -3,6 +3,7 @@ package libghostty
 import (
 	"strings"
 	"testing"
+	"unsafe"
 )
 
 func TestTerminalColsRows(t *testing.T) {
@@ -574,5 +575,137 @@ func TestTerminalMemoryUsage(t *testing.T) {
 	if after.Primary.ResidentBytes >= before.Primary.ResidentBytes {
 		t.Fatalf("expected resident bytes to drop: before %d, after %d",
 			before.Primary.ResidentBytes, after.Primary.ResidentBytes)
+	}
+}
+
+// TestTerminalModifyOtherKeysState2 checks that the getter follows each
+// sequence that changes xterm's modifyOtherKeys state 2. Every case starts
+// with the state on, writes one input, and checks the result.
+func TestTerminalModifyOtherKeysState2(t *testing.T) {
+	term, err := NewTerminal(WithSize(10, 3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+
+	// A new terminal starts with the state off.
+	if on, err := term.ModifyOtherKeysState2(); err != nil || on {
+		t.Fatalf("new terminal: got %v, %v; want false", on, err)
+	}
+
+	const enable = "\x1b[>4;2m"
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  bool
+	}{
+		// Turns off.
+		{"modifyOtherKeys 0", "\x1b[>4;0m", false},
+		{"modifyOtherKeys 1", "\x1b[>4;1m", false},
+		{"modifyOtherKeys 3", "\x1b[>4;3m", false},
+		{"modifyOtherKeys no value", "\x1b[>4m", false},
+		{"reset all key modifiers", "\x1b[>m", false},
+		{"modifyKeyboard", "\x1b[>0m", false},
+		{"modifyCursorKeys with value", "\x1b[>1;2m", false},
+		{"modifyFunctionKeys", "\x1b[>2m", false},
+		{"disable modifiers", "\x1b[>4n", false},
+		{"disable modifiers no value", "\x1b[>n", false},
+		{"DECSTR", "\x1b[!p", false},
+		{"RIS", "\x1bc", false},
+
+		// Leaves it alone.
+		{"enable again", enable, true},
+		{"modifyKeypadKeys", "\x1b[>3m", true},
+		{"modifyStringKeys", "\x1b[>5m", true},
+		{"three parameters", "\x1b[>4;1;0m", true},
+		{"alternate screen", "\x1b[?1049h", true},
+		{"primary screen", "\x1b[?1049l", true},
+	} {
+		term.VTWrite([]byte(enable))
+		if on, err := term.ModifyOtherKeysState2(); err != nil || !on {
+			t.Fatalf("%s: after %q got %v, %v; want true", tc.name, enable, on, err)
+		}
+		term.VTWrite([]byte(tc.input))
+		if on, err := term.ModifyOtherKeysState2(); err != nil || on != tc.want {
+			t.Fatalf("%s: after %q got %v, %v; want %v", tc.name, tc.input, on, err, tc.want)
+		}
+	}
+
+	// Terminal.Reset clears it too.
+	term.VTWrite([]byte(enable))
+	term.Reset()
+	if on, err := term.ModifyOtherKeysState2(); err != nil || on {
+		t.Fatalf("after Reset: got %v, %v; want false", on, err)
+	}
+
+	// GetMulti reads the same value.
+	term.VTWrite([]byte(enable))
+	var v bool
+	if err := term.GetMulti(
+		[]TerminalData{TerminalDataModifyOtherKeysState2},
+		[]unsafe.Pointer{unsafe.Pointer(&v)},
+	); err != nil || !v {
+		t.Fatalf("GetMulti: got %v, %v; want true", v, err)
+	}
+}
+
+// TestTerminalModifyOtherKeysState2Snapshot checks that a restored
+// terminal has the state that was saved.
+func TestTerminalModifyOtherKeysState2Snapshot(t *testing.T) {
+	for _, want := range []bool{false, true} {
+		term, err := NewTerminal(WithSize(10, 3))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want {
+			term.VTWrite([]byte("\x1b[>4;2m"))
+		}
+		data, err := term.Snapshot()
+		term.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		decoder, err := NewSnapshotDecoderBytesCopy(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		restored, err := decoder.Decode()
+		decoder.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		on, err := restored.ModifyOtherKeysState2()
+		restored.Close()
+		if err != nil || on != want {
+			t.Fatalf("restored: got %v, %v; want %v", on, err, want)
+		}
+	}
+}
+
+// TestTerminalMouseShiftCapture checks the XTSHIFTESCAPE getter, which
+// reports ok=false until the program sets a value.
+func TestTerminalMouseShiftCapture(t *testing.T) {
+	term, err := NewTerminal(WithSize(10, 3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+
+	if _, ok, err := term.MouseShiftCapture(); err != nil || ok {
+		t.Fatalf("new terminal: got ok=%v, %v; want ok=false", ok, err)
+	}
+	for _, tc := range []struct {
+		input string
+		want  bool
+	}{
+		{"\x1b[>1s", true},
+		{"\x1b[>0s", false},
+	} {
+		term.VTWrite([]byte(tc.input))
+		capture, ok, err := term.MouseShiftCapture()
+		if err != nil || !ok || capture != tc.want {
+			t.Fatalf("%q: got %v, ok=%v, %v; want %v", tc.input, capture, ok, err, tc.want)
+		}
 	}
 }

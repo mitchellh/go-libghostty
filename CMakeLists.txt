@@ -11,7 +11,7 @@ set(GHOSTTY_ZIG_BUILD_FLAGS "-Demit-xcframework=false" CACHE STRING
 
 FetchContent_Declare(ghostty
     GIT_REPOSITORY https://github.com/ghostty-org/ghostty.git
-    GIT_TAG b295cbfc542ae088edd11fff25ad166b34f114eb
+    GIT_TAG 45b9942a498931ac9cb2bc638f1e0608fce4d6a6
 )
 FetchContent_MakeAvailable(ghostty)
 

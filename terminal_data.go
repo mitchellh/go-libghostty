@@ -190,6 +190,17 @@ const (
 	// TerminalDataMemoryUsage is the memory held by the terminal
 	// (GhosttyTerminalMemoryUsage). See [Terminal.MemoryUsage].
 	TerminalDataMemoryUsage TerminalData = C.GHOSTTY_TERMINAL_DATA_MEMORY_USAGE
+
+	// TerminalDataMouseShiftCapture indicates whether the program wants
+	// mouse events with shift held, as set by XTSHIFTESCAPE (bool).
+	// Reading it returns [ResultNoValue] until the program sets it.
+	// See [Terminal.MouseShiftCapture].
+	TerminalDataMouseShiftCapture TerminalData = C.GHOSTTY_TERMINAL_DATA_MOUSE_SHIFT_CAPTURE
+
+	// TerminalDataModifyOtherKeysState2 indicates whether the program has
+	// turned on xterm's modifyOtherKeys state 2 (bool).
+	// See [Terminal.ModifyOtherKeysState2].
+	TerminalDataModifyOtherKeysState2 TerminalData = C.GHOSTTY_TERMINAL_DATA_MODIFY_OTHER_KEYS_STATE_2
 )
 
 // ActiveScreen returns which screen buffer is currently active.
@@ -519,6 +530,48 @@ func (t *Terminal) Mode(mode Mode) (bool, error) {
 	return bool(config.value), nil
 }
 
+// ModifyOtherKeysState2 reports whether the program running in the
+// terminal has turned on xterm's modifyOtherKeys state 2. In this state
+// the program expects modified keys that the legacy encoding can't tell
+// apart, such as Ctrl+Enter, Shift+Enter or Ctrl+Tab, to arrive as
+// `CSI 27 ; mods ; code ~`.
+//
+// The state starts off. The program turns it on with `CSI > 4 ; 2 m`.
+// These turn it off:
+//
+//   - `CSI > 4 ; Pv m` for any Pv other than 2, and `CSI > 4 m`
+//   - `CSI > m`
+//   - `CSI > 0 m`, `CSI > 1 m` or `CSI > 2 m`, with or without a second
+//     parameter. xterm would leave the state alone for these; Ghostty
+//     clears it.
+//   - `CSI > Ps n`, for any Ps
+//   - a soft reset, DECSTR (`CSI ! p`)
+//   - a full reset, RIS (`ESC c`) or [Terminal.Reset]
+//
+// These leave it alone: `CSI > 3 m`, `CSI > 5 m` and higher, any
+// `CSI > … m` with three or more parameters, and a switch between the
+// primary and alternate screens. A terminal restored from a snapshot
+// has the state it had when the snapshot was taken.
+//
+// [KeyEncoder.SetFromTerminal] already copies this state into
+// [KeyEncoderOptModifyOtherKeysState2], so a caller that only encodes
+// keys does not need to read it. Read it when a choice the encoder does
+// not make depends on it, such as whether to turn on
+// [KeyEncoderOptWin32Input]: a program that asked for this state, and
+// not for the Kitty keyboard protocol, expects the `CSI 27` forms rather
+// than Windows key records.
+func (t *Terminal) ModifyOtherKeysState2() (bool, error) {
+	var v C.bool
+	if err := resultError(C.ghostty_terminal_get(
+		t.ptr,
+		C.GHOSTTY_TERMINAL_DATA_MODIFY_OTHER_KEYS_STATE_2,
+		unsafe.Pointer(&v),
+	)); err != nil {
+		return false, err
+	}
+	return bool(v), nil
+}
+
 // MouseTracking reports whether any mouse tracking mode is active.
 func (t *Terminal) MouseTracking() (bool, error) {
 	var v C.bool
@@ -538,6 +591,29 @@ func (t *Terminal) MouseShape() (MouseShape, error) {
 		return 0, err
 	}
 	return MouseShape(v), nil
+}
+
+// MouseShiftCapture reports whether the program running in the terminal
+// wants mouse events with shift held, as set by XTSHIFTESCAPE
+// (`CSI > Ps s`). When capture is false, shift should bypass mouse
+// tracking, for example so the user can select text.
+//
+// ok is false until the program sets it, so a caller can tell "never
+// set" apart from an explicit `CSI > 0 s` and apply its own default.
+func (t *Terminal) MouseShiftCapture() (capture bool, ok bool, err error) {
+	var v C.bool
+	err = resultError(C.ghostty_terminal_get(
+		t.ptr,
+		C.GHOSTTY_TERMINAL_DATA_MOUSE_SHIFT_CAPTURE,
+		unsafe.Pointer(&v),
+	))
+	if err != nil {
+		if isResult(err, ResultNoValue) {
+			return false, false, nil
+		}
+		return false, false, err
+	}
+	return bool(v), true, nil
 }
 
 // Pwd returns the terminal's current working directory as set by
