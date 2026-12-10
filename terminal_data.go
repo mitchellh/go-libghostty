@@ -6,6 +6,70 @@ package libghostty
 /*
 #include <ghostty/vt.h>
 
+// Calls that do not allocate
+//
+// When Go passes a pointer to a C function, the Go compiler must assume
+// that C might keep the pointer. To be safe, it moves the value the
+// pointer refers to from the stack to the heap. A getter that passes the
+// address of a local variable to C therefore allocates on every call.
+//
+// Two cgo directives remove that cost. "#cgo noescape f" promises that f
+// does not keep any pointer it is given. "#cgo nocallback f" promises
+// that f never calls back into Go. The compiler keeps the value on the
+// stack only when a function has both. Either one alone has no effect on
+// allocation.
+//
+// A broken promise is serious. If a noescape function keeps a pointer,
+// memory is corrupted and nothing reports it. If a nocallback function
+// calls Go, the Go runtime stops the program.
+//
+// So in this package a C function gets both directives only after its
+// libghostty source, and everything that source calls, has been read and
+// found to do all of the following on every path:
+//
+//   - It does not keep any pointer it was given after it returns.
+//   - It does not call into Go. libghostty calls Go for terminal effects
+//     (anything that processes VT input), for the io reader and writer,
+//     and for the functions set with the Sys* setters. That includes the
+//     log function from SysSetLog, so the code must not log at all.
+//   - It does not allocate memory. libghostty logs some allocation
+//     failures, and logging can call Go.
+//
+// When in doubt, leave a function without the directives. Check the
+// functions again whenever the pinned libghostty version changes them.
+// TestNoCallbackWithLog fails if one of them starts to log.
+//
+// A function that receives no pointer to Go memory, only handles and
+// plain values, does not allocate either way. It gets no directives,
+// even when it would qualify.
+//
+// The functions with directives are terminal_get_noescape, below, and
+// ghostty_key_encoder_set and ghostty_key_encoder_encode in
+// key_encoder.go.
+
+// terminal_get_noescape calls ghostty_terminal_get. It exists so that the
+// directives apply only to the getters that call it by this name.
+//
+// The directives apply to a whole C function, but what
+// ghostty_terminal_get does depends on the data it is asked for. Call
+// this function only for data whose code in libghostty (getTyped in
+// src/terminal/c/terminal.zig) has been read and only copies or converts
+// terminal fields. Use ghostty_terminal_get for anything else, including
+// any data added in a later libghostty version.
+//
+// These still use ghostty_terminal_get, because their code goes deeper
+// into the terminal and has not been checked: SCROLLBAR, SELECTION,
+// MEMORY_USAGE, and KITTY_GRAPHICS (in terminal.go).
+static inline GhosttyResult terminal_get_noescape(
+	GhosttyTerminal terminal,
+	GhosttyTerminalData data,
+	void *out) {
+	return ghostty_terminal_get(terminal, data, out);
+}
+
+#cgo noescape terminal_get_noescape
+#cgo nocallback terminal_get_noescape
+
 // Helper to create a properly initialized GhosttyTerminalMemoryUsage (sized struct).
 static inline GhosttyTerminalMemoryUsage init_terminal_memory_usage() {
 	GhosttyTerminalMemoryUsage u = GHOSTTY_INIT_SIZED(GhosttyTerminalMemoryUsage);
@@ -206,7 +270,7 @@ const (
 // ActiveScreen returns which screen buffer is currently active.
 func (t *Terminal) ActiveScreen() (TerminalScreen, error) {
 	var v C.GhosttyTerminalScreen
-	if err := resultError(C.ghostty_terminal_get(t.ptr, C.GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, unsafe.Pointer(&v))); err != nil {
+	if err := resultError(C.terminal_get_noescape(t.ptr, C.GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, unsafe.Pointer(&v))); err != nil {
 		return 0, err
 	}
 	return TerminalScreen(v), nil
@@ -215,7 +279,7 @@ func (t *Terminal) ActiveScreen() (TerminalScreen, error) {
 // Cols returns the terminal width in cells.
 func (t *Terminal) Cols() (uint16, error) {
 	var v C.uint16_t
-	if err := resultError(C.ghostty_terminal_get(t.ptr, C.GHOSTTY_TERMINAL_DATA_COLS, unsafe.Pointer(&v))); err != nil {
+	if err := resultError(C.terminal_get_noescape(t.ptr, C.GHOSTTY_TERMINAL_DATA_COLS, unsafe.Pointer(&v))); err != nil {
 		return 0, err
 	}
 	return uint16(v), nil
@@ -322,7 +386,7 @@ func (t *Terminal) GetMulti(keys []TerminalData, values []unsafe.Pointer) error 
 // unavailable or the alternate screen is active.
 func (t *Terminal) CursorAtPrompt() (bool, error) {
 	var v C.bool
-	if err := resultError(C.ghostty_terminal_get(
+	if err := resultError(C.terminal_get_noescape(
 		t.ptr,
 		C.GHOSTTY_TERMINAL_DATA_CURSOR_AT_PROMPT,
 		unsafe.Pointer(&v),
@@ -336,7 +400,7 @@ func (t *Terminal) CursorAtPrompt() (bool, error) {
 // (the next printed character will soft-wrap to the next line).
 func (t *Terminal) CursorPendingWrap() (bool, error) {
 	var v C.bool
-	if err := resultError(C.ghostty_terminal_get(t.ptr, C.GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP, unsafe.Pointer(&v))); err != nil {
+	if err := resultError(C.terminal_get_noescape(t.ptr, C.GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP, unsafe.Pointer(&v))); err != nil {
 		return false, err
 	}
 	return bool(v), nil
@@ -347,7 +411,7 @@ func (t *Terminal) CursorPendingWrap() (bool, error) {
 // the cursor shape, which is a [CursorStyle].
 func (t *Terminal) CursorSGRStyle() (*Style, error) {
 	var cs C.GhosttyStyle
-	if err := resultError(C.ghostty_terminal_get(t.ptr, C.GHOSTTY_TERMINAL_DATA_CURSOR_SGR_STYLE, unsafe.Pointer(&cs))); err != nil {
+	if err := resultError(C.terminal_get_noescape(t.ptr, C.GHOSTTY_TERMINAL_DATA_CURSOR_SGR_STYLE, unsafe.Pointer(&cs))); err != nil {
 		return nil, err
 	}
 	return &Style{c: cs}, nil
@@ -356,7 +420,7 @@ func (t *Terminal) CursorSGRStyle() (*Style, error) {
 // CursorVisible reports whether the cursor is visible (DEC mode 25).
 func (t *Terminal) CursorVisible() (bool, error) {
 	var v C.bool
-	if err := resultError(C.ghostty_terminal_get(t.ptr, C.GHOSTTY_TERMINAL_DATA_CURSOR_VISIBLE, unsafe.Pointer(&v))); err != nil {
+	if err := resultError(C.terminal_get_noescape(t.ptr, C.GHOSTTY_TERMINAL_DATA_CURSOR_VISIBLE, unsafe.Pointer(&v))); err != nil {
 		return false, err
 	}
 	return bool(v), nil
@@ -365,7 +429,7 @@ func (t *Terminal) CursorVisible() (bool, error) {
 // CursorX returns the cursor column position (0-indexed).
 func (t *Terminal) CursorX() (uint16, error) {
 	var v C.uint16_t
-	if err := resultError(C.ghostty_terminal_get(t.ptr, C.GHOSTTY_TERMINAL_DATA_CURSOR_X, unsafe.Pointer(&v))); err != nil {
+	if err := resultError(C.terminal_get_noescape(t.ptr, C.GHOSTTY_TERMINAL_DATA_CURSOR_X, unsafe.Pointer(&v))); err != nil {
 		return 0, err
 	}
 	return uint16(v), nil
@@ -375,7 +439,7 @@ func (t *Terminal) CursorX() (uint16, error) {
 // (0-indexed).
 func (t *Terminal) CursorY() (uint16, error) {
 	var v C.uint16_t
-	if err := resultError(C.ghostty_terminal_get(t.ptr, C.GHOSTTY_TERMINAL_DATA_CURSOR_Y, unsafe.Pointer(&v))); err != nil {
+	if err := resultError(C.terminal_get_noescape(t.ptr, C.GHOSTTY_TERMINAL_DATA_CURSOR_Y, unsafe.Pointer(&v))); err != nil {
 		return 0, err
 	}
 	return uint16(v), nil
@@ -385,7 +449,7 @@ func (t *Terminal) CursorY() (uint16, error) {
 // continuation size. Zero means continuation tracking is disabled.
 func (t *Terminal) ContinuationMaxBytes() (uint, error) {
 	var v C.size_t
-	if err := resultError(C.ghostty_terminal_get(
+	if err := resultError(C.terminal_get_noescape(
 		t.ptr,
 		C.GHOSTTY_TERMINAL_DATA_CONTINUATION_MAX_BYTES,
 		unsafe.Pointer(&v),
@@ -399,7 +463,7 @@ func (t *Terminal) ContinuationMaxBytes() (uint, error) {
 // (rows * cell_height_px as set by Resize).
 func (t *Terminal) HeightPx() (uint32, error) {
 	var v C.uint32_t
-	if err := resultError(C.ghostty_terminal_get(t.ptr, C.GHOSTTY_TERMINAL_DATA_HEIGHT_PX, unsafe.Pointer(&v))); err != nil {
+	if err := resultError(C.terminal_get_noescape(t.ptr, C.GHOSTTY_TERMINAL_DATA_HEIGHT_PX, unsafe.Pointer(&v))); err != nil {
 		return 0, err
 	}
 	return uint32(v), nil
@@ -410,7 +474,7 @@ func (t *Terminal) HeightPx() (uint32, error) {
 // OSC 52.
 func (t *Terminal) KittyClipboardWriteMaxBytes() (uint, error) {
 	var limit C.size_t
-	if err := resultError(C.ghostty_terminal_get(
+	if err := resultError(C.terminal_get_noescape(
 		t.ptr,
 		C.GHOSTTY_TERMINAL_DATA_CLIPBOARD_WRITE_MAX_BYTES,
 		unsafe.Pointer(&limit),
@@ -421,9 +485,10 @@ func (t *Terminal) KittyClipboardWriteMaxBytes() (uint, error) {
 }
 
 // KittyKeyboardFlags returns the current Kitty keyboard protocol flags.
+// It does not allocate, so it is cheap enough to call for every key.
 func (t *Terminal) KittyKeyboardFlags() (KittyKeyFlags, error) {
 	var v C.uint8_t
-	if err := resultError(C.ghostty_terminal_get(t.ptr, C.GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS, unsafe.Pointer(&v))); err != nil {
+	if err := resultError(C.terminal_get_noescape(t.ptr, C.GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS, unsafe.Pointer(&v))); err != nil {
 		return 0, err
 	}
 	return KittyKeyFlags(v), nil
@@ -433,7 +498,7 @@ func (t *Terminal) KittyKeyboardFlags() (KittyKeyFlags, error) {
 // files is enabled for the active screen.
 func (t *Terminal) KittyImageMediumFile() (bool, error) {
 	var v C.bool
-	if err := resultError(C.ghostty_terminal_get(
+	if err := resultError(C.terminal_get_noescape(
 		t.ptr,
 		C.GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_MEDIUM_FILE,
 		unsafe.Pointer(&v),
@@ -447,7 +512,7 @@ func (t *Terminal) KittyImageMediumFile() (bool, error) {
 // memory is enabled for the active screen.
 func (t *Terminal) KittyImageMediumSharedMem() (bool, error) {
 	var v C.bool
-	if err := resultError(C.ghostty_terminal_get(
+	if err := resultError(C.terminal_get_noescape(
 		t.ptr,
 		C.GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_MEDIUM_SHARED_MEM,
 		unsafe.Pointer(&v),
@@ -461,7 +526,7 @@ func (t *Terminal) KittyImageMediumSharedMem() (bool, error) {
 // temporary-file image loading. An empty string means the medium is disabled.
 func (t *Terminal) KittyImageMediumTempFile() (string, error) {
 	var s C.GhosttyString
-	if err := resultError(C.ghostty_terminal_get(
+	if err := resultError(C.terminal_get_noescape(
 		t.ptr,
 		C.GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_MEDIUM_TEMP_FILE,
 		unsafe.Pointer(&s),
@@ -475,7 +540,7 @@ func (t *Terminal) KittyImageMediumTempFile() (string, error) {
 // limit in bytes. Zero means the protocol is disabled.
 func (t *Terminal) KittyImageStorageLimit() (uint64, error) {
 	var v C.uint64_t
-	if err := resultError(C.ghostty_terminal_get(
+	if err := resultError(C.terminal_get_noescape(
 		t.ptr,
 		C.GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_STORAGE_LIMIT,
 		unsafe.Pointer(&v),
@@ -517,10 +582,11 @@ func (t *Terminal) MemoryUsage() (MemoryUsage, error) {
 	}, nil
 }
 
-// Mode returns the current value of a terminal mode.
+// Mode returns the current value of a terminal mode. It does not
+// allocate, so it is cheap enough to call for every key.
 func (t *Terminal) Mode(mode Mode) (bool, error) {
 	config := C.GhosttyTerminalModeConfig{mode: C.GhosttyMode(mode)}
-	if err := resultError(C.ghostty_terminal_get(
+	if err := resultError(C.terminal_get_noescape(
 		t.ptr,
 		C.GHOSTTY_TERMINAL_DATA_MODE,
 		unsafe.Pointer(&config),
@@ -560,9 +626,11 @@ func (t *Terminal) Mode(mode Mode) (bool, error) {
 // [KeyEncoderOptWin32Input]: a program that asked for this state, and
 // not for the Kitty keyboard protocol, expects the `CSI 27` forms rather
 // than Windows key records.
+//
+// It does not allocate, so it is cheap enough to call for every key.
 func (t *Terminal) ModifyOtherKeysState2() (bool, error) {
 	var v C.bool
-	if err := resultError(C.ghostty_terminal_get(
+	if err := resultError(C.terminal_get_noescape(
 		t.ptr,
 		C.GHOSTTY_TERMINAL_DATA_MODIFY_OTHER_KEYS_STATE_2,
 		unsafe.Pointer(&v),
@@ -575,7 +643,7 @@ func (t *Terminal) ModifyOtherKeysState2() (bool, error) {
 // MouseTracking reports whether any mouse tracking mode is active.
 func (t *Terminal) MouseTracking() (bool, error) {
 	var v C.bool
-	if err := resultError(C.ghostty_terminal_get(t.ptr, C.GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, unsafe.Pointer(&v))); err != nil {
+	if err := resultError(C.terminal_get_noescape(t.ptr, C.GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, unsafe.Pointer(&v))); err != nil {
 		return false, err
 	}
 	return bool(v), nil
@@ -587,7 +655,7 @@ func (t *Terminal) MouseTracking() (bool, error) {
 // showing a hand when the pointer is over a link.
 func (t *Terminal) MouseShape() (MouseShape, error) {
 	var v C.GhosttyMouseShape
-	if err := resultError(C.ghostty_terminal_get(t.ptr, C.GHOSTTY_TERMINAL_DATA_MOUSE_SHAPE, unsafe.Pointer(&v))); err != nil {
+	if err := resultError(C.terminal_get_noescape(t.ptr, C.GHOSTTY_TERMINAL_DATA_MOUSE_SHAPE, unsafe.Pointer(&v))); err != nil {
 		return 0, err
 	}
 	return MouseShape(v), nil
@@ -602,15 +670,17 @@ func (t *Terminal) MouseShape() (MouseShape, error) {
 // set" apart from an explicit `CSI > 0 s` and apply its own default.
 func (t *Terminal) MouseShiftCapture() (capture bool, ok bool, err error) {
 	var v C.bool
-	err = resultError(C.ghostty_terminal_get(
+	result := C.terminal_get_noescape(
 		t.ptr,
 		C.GHOSTTY_TERMINAL_DATA_MOUSE_SHIFT_CAPTURE,
 		unsafe.Pointer(&v),
-	))
-	if err != nil {
-		if isResult(err, ResultNoValue) {
-			return false, false, nil
-		}
+	)
+	// Check for "no value" before converting the result to an error, so
+	// that this common case does not allocate.
+	if result == C.GHOSTTY_NO_VALUE {
+		return false, false, nil
+	}
+	if err = resultError(result); err != nil {
 		return false, false, err
 	}
 	return bool(v), true, nil
@@ -622,7 +692,7 @@ func (t *Terminal) MouseShiftCapture() (capture bool, ok bool, err error) {
 // calls to VTWrite or Reset.
 func (t *Terminal) Pwd() (string, error) {
 	var s C.GhosttyString
-	if err := resultError(C.ghostty_terminal_get(t.ptr, C.GHOSTTY_TERMINAL_DATA_PWD, unsafe.Pointer(&s))); err != nil {
+	if err := resultError(C.terminal_get_noescape(t.ptr, C.GHOSTTY_TERMINAL_DATA_PWD, unsafe.Pointer(&s))); err != nil {
 		return "", err
 	}
 	return C.GoStringN((*C.char)(unsafe.Pointer(s.ptr)), C.int(s.len)), nil
@@ -631,7 +701,7 @@ func (t *Terminal) Pwd() (string, error) {
 // Rows returns the terminal height in cells.
 func (t *Terminal) Rows() (uint16, error) {
 	var v C.uint16_t
-	if err := resultError(C.ghostty_terminal_get(t.ptr,
+	if err := resultError(C.terminal_get_noescape(t.ptr,
 		C.GHOSTTY_TERMINAL_DATA_ROWS,
 		unsafe.Pointer(&v),
 	)); err != nil {
@@ -648,15 +718,16 @@ func (t *Terminal) Rows() (uint16, error) {
 // callers should read and cache needed data immediately.
 func (t *Terminal) Selection() (*Selection, error) {
 	var cs C.GhosttySelection
-	err := resultError(C.ghostty_terminal_get(t.ptr,
+	result := C.ghostty_terminal_get(t.ptr,
 		C.GHOSTTY_TERMINAL_DATA_SELECTION,
 		unsafe.Pointer(&cs),
-	))
-	if err != nil {
-		var ge *Error
-		if errors.As(err, &ge) && ge.Result == ResultNoValue {
-			return nil, nil
-		}
+	)
+	// Check for "no value" before converting the result to an error, so
+	// that this common case does not allocate.
+	if result == C.GHOSTTY_NO_VALUE {
+		return nil, nil
+	}
+	if err := resultError(result); err != nil {
 		return nil, err
 	}
 
@@ -683,7 +754,7 @@ func (t *Terminal) Scrollbar() (Scrollbar, error) {
 // minus viewport rows).
 func (t *Terminal) ScrollbackRows() (uint, error) {
 	var v C.size_t
-	if err := resultError(C.ghostty_terminal_get(t.ptr, C.GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS, unsafe.Pointer(&v))); err != nil {
+	if err := resultError(C.terminal_get_noescape(t.ptr, C.GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS, unsafe.Pointer(&v))); err != nil {
 		return 0, err
 	}
 	return uint(v), nil
@@ -707,7 +778,7 @@ func (t *Terminal) ScrollbackMaxLines() (*uint, error) {
 // VTWrite or Reset.
 func (t *Terminal) Title() (string, error) {
 	var s C.GhosttyString
-	if err := resultError(C.ghostty_terminal_get(t.ptr, C.GHOSTTY_TERMINAL_DATA_TITLE, unsafe.Pointer(&s))); err != nil {
+	if err := resultError(C.terminal_get_noescape(t.ptr, C.GHOSTTY_TERMINAL_DATA_TITLE, unsafe.Pointer(&s))); err != nil {
 		return "", err
 	}
 	return C.GoStringN((*C.char)(unsafe.Pointer(s.ptr)), C.int(s.len)), nil
@@ -717,7 +788,7 @@ func (t *Terminal) Title() (string, error) {
 // including scrollback.
 func (t *Terminal) TotalRows() (uint, error) {
 	var v C.size_t
-	if err := resultError(C.ghostty_terminal_get(t.ptr, C.GHOSTTY_TERMINAL_DATA_TOTAL_ROWS, unsafe.Pointer(&v))); err != nil {
+	if err := resultError(C.terminal_get_noescape(t.ptr, C.GHOSTTY_TERMINAL_DATA_TOTAL_ROWS, unsafe.Pointer(&v))); err != nil {
 		return 0, err
 	}
 	return uint(v), nil
@@ -728,7 +799,7 @@ func (t *Terminal) TotalRows() (uint, error) {
 // inserted while this returns true.
 func (t *Terminal) VTGround() (bool, error) {
 	var v C.bool
-	if err := resultError(C.ghostty_terminal_get(
+	if err := resultError(C.terminal_get_noescape(
 		t.ptr,
 		C.GHOSTTY_TERMINAL_DATA_VT_GROUND,
 		unsafe.Pointer(&v),
@@ -743,7 +814,7 @@ func (t *Terminal) VTGround() (bool, error) {
 // Reset does not clear this informational flag.
 func (t *Terminal) VTProcessingError() (bool, error) {
 	var v C.bool
-	if err := resultError(C.ghostty_terminal_get(
+	if err := resultError(C.terminal_get_noescape(
 		t.ptr,
 		C.GHOSTTY_TERMINAL_DATA_VT_PROCESSING_ERROR,
 		unsafe.Pointer(&v),
@@ -757,7 +828,7 @@ func (t *Terminal) VTProcessingError() (bool, error) {
 // terminal area. It returns false when the user has scrolled into history.
 func (t *Terminal) ViewportActive() (bool, error) {
 	var v C.bool
-	if err := resultError(C.ghostty_terminal_get(t.ptr, C.GHOSTTY_TERMINAL_DATA_VIEWPORT_ACTIVE, unsafe.Pointer(&v))); err != nil {
+	if err := resultError(C.terminal_get_noescape(t.ptr, C.GHOSTTY_TERMINAL_DATA_VIEWPORT_ACTIVE, unsafe.Pointer(&v))); err != nil {
 		return false, err
 	}
 	return bool(v), nil
@@ -767,7 +838,7 @@ func (t *Terminal) ViewportActive() (bool, error) {
 // (cols * cell_width_px as set by Resize).
 func (t *Terminal) WidthPx() (uint32, error) {
 	var v C.uint32_t
-	if err := resultError(C.ghostty_terminal_get(t.ptr, C.GHOSTTY_TERMINAL_DATA_WIDTH_PX, unsafe.Pointer(&v))); err != nil {
+	if err := resultError(C.terminal_get_noescape(t.ptr, C.GHOSTTY_TERMINAL_DATA_WIDTH_PX, unsafe.Pointer(&v))); err != nil {
 		return 0, err
 	}
 	return uint32(v), nil
@@ -777,12 +848,13 @@ func (t *Terminal) WidthPx() (uint32, error) {
 // terminal. Returns nil (without error) when the result is NO_VALUE.
 func (t *Terminal) getColorRGB(data C.GhosttyTerminalData) (*ColorRGB, error) {
 	var c C.GhosttyColorRgb
-	err := resultError(C.ghostty_terminal_get(t.ptr, data, unsafe.Pointer(&c)))
-	if err != nil {
-		var ge *Error
-		if errors.As(err, &ge) && ge.Result == ResultNoValue {
-			return nil, nil
-		}
+	result := C.terminal_get_noescape(t.ptr, data, unsafe.Pointer(&c))
+	// Check for "no value" before converting the result to an error, so
+	// that this common case does not allocate.
+	if result == C.GHOSTTY_NO_VALUE {
+		return nil, nil
+	}
+	if err := resultError(result); err != nil {
 		return nil, err
 	}
 	return &ColorRGB{R: uint8(c.r), G: uint8(c.g), B: uint8(c.b)}, nil
@@ -792,7 +864,7 @@ func (t *Terminal) getColorRGB(data C.GhosttyTerminalData) (*ColorRGB, error) {
 // terminal.
 func (t *Terminal) getPalette(data C.GhosttyTerminalData) (*Palette, error) {
 	var cp [PaletteSize]C.GhosttyColorRgb
-	if err := resultError(C.ghostty_terminal_get(t.ptr, data, unsafe.Pointer(&cp[0]))); err != nil {
+	if err := resultError(C.terminal_get_noescape(t.ptr, data, unsafe.Pointer(&cp[0]))); err != nil {
 		return nil, err
 	}
 	var p Palette
@@ -806,12 +878,13 @@ func (t *Terminal) getPalette(data C.GhosttyTerminalData) (*Palette, error) {
 // unlimited.
 func (t *Terminal) getOptionalSize(data C.GhosttyTerminalData) (*uint, error) {
 	var v C.size_t
-	err := resultError(C.ghostty_terminal_get(t.ptr, data, unsafe.Pointer(&v)))
-	if err != nil {
-		var ge *Error
-		if errors.As(err, &ge) && ge.Result == ResultNoValue {
-			return nil, nil
-		}
+	result := C.terminal_get_noescape(t.ptr, data, unsafe.Pointer(&v))
+	// Check for "no value" before converting the result to an error, so
+	// that this common case does not allocate.
+	if result == C.GHOSTTY_NO_VALUE {
+		return nil, nil
+	}
+	if err := resultError(result); err != nil {
 		return nil, err
 	}
 	value := uint(v)

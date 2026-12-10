@@ -5,6 +5,27 @@ package libghostty
 
 /*
 #include <ghostty/vt.h>
+
+// These two functions follow the rules for the noescape and nocallback
+// directives described in terminal_data.go. Their libghostty source
+// (src/terminal/c/key_encode.zig, and src/input/key_encode.zig with the
+// files it imports) was read for every option and every kind of key:
+//
+//   - ghostty_key_encoder_set copies one option value from the pointer
+//     into the encoder and returns.
+//   - ghostty_key_encoder_encode writes into the caller's buffer, or only
+//     counts the bytes it needs when the buffer is too small, and then
+//     stores the length. It does not log or allocate.
+//
+// With the directives, SetBool, SetKittyFlags and SetOptionAsAlt do not
+// allocate, and Encode allocates only the slice it returns.
+//
+// ghostty_key_encoder_set_from_terminal would also qualify, but it only
+// takes handles, so it does not allocate without the directives either.
+#cgo noescape ghostty_key_encoder_set
+#cgo nocallback ghostty_key_encoder_set
+#cgo noescape ghostty_key_encoder_encode
+#cgo nocallback ghostty_key_encoder_encode
 */
 import "C"
 
@@ -20,6 +41,11 @@ import "unsafe"
 //  2. Configure options with the Set* methods or SetFromTerminal.
 //  3. Create key events, encode them with Encode, and free them.
 //  4. Free the encoder with Close when done.
+//
+// The encoder is built to run for every key a user types. Its Set*
+// methods and SetFromTerminal do not allocate. Neither do the [KeyEvent]
+// setters, except that [KeyEvent.SetUTF8] keeps a copy of its text in
+// memory owned by libghostty. Encode allocates only the slice it returns.
 //
 // C: GhosttyKeyEncoder
 type KeyEncoder struct {
@@ -221,12 +247,16 @@ func (enc *KeyEncoder) SetFromTerminal(t *Terminal) error {
 }
 
 // Encode encodes a key event into a terminal escape sequence and
-// returns the result as a byte slice. Not all key events produce
-// output (e.g. unmodified modifier keys); in that case, a nil slice
-// and nil error are returned.
+// returns the result as a new byte slice. Some key events produce no
+// output, such as pressing a modifier key on its own. For those, Encode
+// returns a nil slice and a nil error.
+//
+// The returned slice is the only memory Encode allocates.
 func (enc *KeyEncoder) Encode(event *KeyEvent) ([]byte, error) {
-	// Most escape sequences fit in 128 bytes. Try with a stack buffer
-	// first; fall back to a larger heap allocation if needed.
+	// Most escape sequences fit in 128 bytes, so encode into a buffer on
+	// the stack first. If the result is larger, libghostty reports the
+	// size it needs, and the second call below encodes into a buffer of
+	// that size.
 	var buf [128]byte
 	var outLen C.size_t
 	result := C.ghostty_key_encoder_encode(
